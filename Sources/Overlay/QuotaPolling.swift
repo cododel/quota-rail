@@ -2,38 +2,46 @@ import Foundation
 
 @MainActor
 final class QuotaPolling {
+    enum Mode { case disabled, collapsed, expanded }
+
     private let interval: Duration
+    private let backgroundInterval: Duration
     private let refresh: () async -> Void
     private let clock = ContinuousClock()
-    private var nextRefresh = ContinuousClock.now
-    private var active = false
+    private let started = ContinuousClock.now
+    private var lastCompleted: ContinuousClock.Instant?
+    private var mode: Mode = .disabled
     private var refreshing = false
     private var task: Task<Void, Never>?
 
-    init(interval: Duration = .seconds(60), refresh: @escaping () async -> Void) {
+    init(interval: Duration = .seconds(60), backgroundInterval: Duration = .seconds(300),
+         refresh: @escaping () async -> Void) {
         self.interval = interval
+        self.backgroundInterval = backgroundInterval
         self.refresh = refresh
     }
 
-    func setActive(_ active: Bool) {
-        guard self.active != active else { return }
-        self.active = active
-        if active {
-            schedule()
-        } else if !refreshing {
-            task?.cancel()
-            task = nil
-        }
+    func setMode(_ mode: Mode) {
+        guard self.mode != mode else { return }
+        self.mode = mode
+        guard !refreshing else { return }
+        task?.cancel()
+        task = nil
+        schedule()
     }
 
     func stop() {
-        setActive(false)
+        setMode(.disabled)
         task?.cancel()
     }
 
     private func schedule() {
-        guard active, task == nil else { return }
-        let deadline = nextRefresh
+        let deadline: ContinuousClock.Instant
+        switch mode {
+        case .disabled: return
+        case .collapsed: deadline = (lastCompleted ?? started).advanced(by: backgroundInterval)
+        case .expanded: deadline = lastCompleted?.advanced(by: interval) ?? clock.now
+        }
         task = Task { [weak self, clock] in
             if clock.now < deadline {
                 do { try await clock.sleep(until: deadline) } catch { return }
@@ -42,7 +50,7 @@ final class QuotaPolling {
             refreshing = true
             await refresh()
             refreshing = false
-            nextRefresh = clock.now.advanced(by: interval)
+            lastCompleted = clock.now
             task = nil
             schedule()
         }

@@ -9,7 +9,8 @@ struct SubscriptionsCheck {
         let interval = Duration.milliseconds(100)
         var starts: [ContinuousClock.Instant] = []
         var firstRefresh: CheckedContinuation<Void, Never>?
-        let polling = QuotaPolling(interval: interval) {
+        let backgroundInterval = Duration.milliseconds(500)
+        let polling = QuotaPolling(interval: interval, backgroundInterval: backgroundInterval) {
             starts.append(clock.now)
             if starts.count == 1 {
                 await withCheckedContinuation { firstRefresh = $0 }
@@ -25,30 +26,48 @@ struct SubscriptionsCheck {
             precondition(starts.count == count)
         }
 
+        polling.setMode(.collapsed)
         try! await Task.sleep(for: interval)
         precondition(starts.isEmpty, "The rail starts hidden")
-        polling.setActive(true)
+        polling.setMode(.expanded)
         await waitForStarts(1)
-        polling.setActive(false)
-        polling.setActive(true)
-        polling.setActive(false)
+        polling.setMode(.collapsed)
+        polling.setMode(.expanded)
+        polling.setMode(.collapsed)
         let completed = clock.now
         firstRefresh?.resume()
         try! await Task.sleep(for: interval + interval)
-        precondition(starts.count == 1, "A hidden rail does not poll after a refresh finishes")
+        precondition(starts.count == 1, "A collapsed rail waits for the background interval")
 
-        polling.setActive(true)
+        polling.setMode(.expanded)
         await waitForStarts(2)
         precondition(starts[1] >= completed.advanced(by: interval))
-        polling.setActive(false)
-        polling.setActive(true)
+        polling.setMode(.collapsed)
+        polling.setMode(.expanded)
         await waitForStarts(3)
         precondition(starts[2] >= starts[1].advanced(by: interval), "Reopening keeps the cooldown")
         await waitForStarts(4)
         precondition(starts[3] >= starts[2].advanced(by: interval), "An open rail keeps polling")
-        polling.setActive(false)
+        polling.setMode(.collapsed)
         try! await Task.sleep(for: interval + interval)
-        precondition(starts.count == 4, "Collapsing cancels the scheduled refresh")
+        precondition(starts.count == 4, "Collapsing cancels the one-minute schedule")
+        await waitForStarts(5)
+        precondition(starts[4] >= starts[3].advanced(by: backgroundInterval))
+        await waitForStarts(6)
+        precondition(starts[5] >= starts[4].advanced(by: backgroundInterval))
+        polling.setMode(.disabled)
+        try! await Task.sleep(for: backgroundInterval + interval)
+        precondition(starts.count == 6, "Full demo disables background reads")
+
+        starts.removeAll()
+        let launch = clock.now
+        let background = QuotaPolling(interval: interval, backgroundInterval: backgroundInterval) {
+            starts.append(clock.now)
+        }
+        background.setMode(.collapsed)
+        await waitForStarts(1)
+        precondition(starts[0] >= launch.advanced(by: backgroundInterval))
+        background.stop()
     }
 
     @MainActor

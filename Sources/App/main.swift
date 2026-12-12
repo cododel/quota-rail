@@ -682,8 +682,9 @@ final class OverlayDelegate: NSObject, NSApplicationDelegate {
         }
         state.quotaVisibilityChanged = { [weak self] in
             guard let self, !terminating else { return }
-            quotaPolling.setActive(state.expanded && !state.fullDemo)
+            quotaPolling.setMode(state.fullDemo ? .disabled : (state.expanded ? .expanded : .collapsed))
         }
+        state.quotaVisibilityChanged?()
     }
 
     private func refreshQuotas() async {
